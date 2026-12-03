@@ -13,7 +13,7 @@ Run every command from the repo root. Paths below are repo-relative.
 | `origin` | `rmfraess/GameFactory-3A` | push here; topic branches, PRs |
 | `upstream` | `OpenDCAI/GameFactory-3A` | source of truth; fetch only |
 
-- Upstream takes work as GitHub PRs from fork topic branches (`Merge pull request #N from user/branch`). Do the same: branch from `main`, PR to `upstream/main`.
+- Upstream takes work as GitHub PRs from fork topic branches (`Merge pull request #N from user/branch`). Do the same: topic branch on `origin`, PR to `upstream/main`.
 - Fork `main` = `upstream/main` + fork-only docs (this file). Keep everything else on topic branches. Sync: `git fetch upstream && git merge upstream/main && git push origin main` (a merge commit, because fast-forward is no longer possible).
 - Upstream PRs: branch from `upstream/main`, not fork `main`, so fork-only files stay out of them.
 - Upstream churns most in motion/rigging (`operators/gen_motion/funcs/vibe_motion_utils/`), `agent_skills/asset_qa/motion/SKILL.md`, `agent_skills/game-feel/`, adapter tests, and both READMEs. Expect conflicts there; when upstream has moved or deleted a path, follow it and don't bring the old path back.
