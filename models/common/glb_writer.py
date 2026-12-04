@@ -631,7 +631,15 @@ def _sphere(segments: int) -> tuple[list[Vec3], list[Vec3], list[int]]:
         for step in range(segments):
             a = ring * stride + step
             b = a + stride
-            indices.extend([a, b + 1, b, a, a + 1, b + 1])
+            # The first and last rings are the poles: a single point each, so
+            # the triangle joining two copies of that point has no area and
+            # is left out, as in `_lathe`. Decided by ring and not by measuring
+            # the triangle, because the last ring only collapses to within
+            # float noise (`sin(pi)` is 1.2e-16, not 0).
+            if ring != rings - 1:
+                indices.extend([a, b + 1, b])
+            if ring != 0:
+                indices.extend([a, a + 1, b + 1])
     return positions, normals, indices
 
 
