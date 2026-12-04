@@ -821,7 +821,10 @@ def estimate_triangles(spec: dict[str, Any]) -> int:
             total += segments * 4          # wall (2) + two caps (1 each)
         elif kind == "cone":
             total += segments * 2          # slant + base
-        elif kind in ("sphere", "torus"):
+        elif kind == "sphere":
+            # The two rings at the poles are fans: one triangle per step.
+            total += segments * rings * 2 - segments * 2
+        elif kind == "torus":
             total += segments * rings * 2
         elif kind == "lathe":
             # Two triangles per profile segment per step, less one for each

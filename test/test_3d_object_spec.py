@@ -1200,9 +1200,9 @@ def test_geom_all_primitives_face_outward() -> None:
                 edge1[2] * edge2[0] - edge1[0] * edge2[2],
                 edge1[0] * edge2[1] - edge1[1] * edge2[0],
             )
-            # Degenerate triangles have no facing to disagree with. A sphere
-            # still has them at its poles, where a whole ring collapses to a
-            # point; a lathe no longer does.
+            # A triangle with no area has no facing to disagree with. No
+            # primitive should emit one now, and the pole tests below say so;
+            # the guard stays so this check reports facing and nothing else.
             if math.sqrt(sum(v * v for v in cross)) > 1e-12:
                 stored = normals[indices[triangle * 3]]
                 if sum(cross[i] * stored[i] for i in range(3)) < 0.0:
@@ -1403,6 +1403,110 @@ def test_geom_lathe_poles_are_fans() -> None:
         failed_gates(candidate) == [],
         f"failed: {failed_gates(candidate)}",
     )
+
+
+def test_geom_sphere_poles_are_fans() -> None:
+    """A sphere must not emit zero-area triangles at its poles either.
+
+    The same defect as the lathe's, one primitive over. The first and last
+    rings of a sphere are each a single point, so one triangle of every quad
+    touching them joins two copies of that point. At 24 segments that was 48
+    of 576 triangles. The top ring collapses exactly; the bottom one only to
+    within float noise, because `sin(pi)` is 1.2e-16 and not 0, which made
+    those triangles slivers some sixteen orders of magnitude thinner than
+    their neighbours rather than exact zeros. An engine drops both kinds.
+
+    Checked at several resolutions, including the coarsest the writer allows.
+    """
+
+    print("\na sphere closes at its poles with fans")
+    from models.common.glb_writer import build_part
+    from operators.gen_3d_object.funcs.code_asset import estimate_triangles
+
+    for segments in (3, 8, 24, 96):
+        rings = max(3, segments // 2)
+        part = {
+            "id": "ball", "kind": "sphere", "size": (1.0, 1.0, 1.0),
+            "at": (0.0, 0.0, 0.0), "rotation": (0.0, 0.0, 0.0),
+            "segments": segments, "profile": None, "material": "default",
+        }
+        positions, normals, indices = build_part(part)
+        triangles = len(indices) // 3
+        label = f"sphere at {segments} segments"
+
+        def has_area(corners: list[int] | tuple[int, ...]) -> bool:
+            a, b, c = [positions[corner] for corner in corners]
+            edge1 = [b[i] - a[i] for i in range(3)]
+            edge2 = [c[i] - b[i] for i in range(3)]
+            cross = (
+                edge1[1] * edge2[2] - edge1[2] * edge2[1],
+                edge1[2] * edge2[0] - edge1[0] * edge2[2],
+                edge1[0] * edge2[1] - edge1[1] * edge2[0],
+            )
+            return math.sqrt(sum(v * v for v in cross)) > 1e-12
+
+        # The quad grid as the writer has always wound it, less the triangles
+        # with no area: what is left must be exactly what the writer emits.
+        stride = segments + 1
+        kept: list[int] = []
+        for ring in range(rings):
+            for step in range(segments):
+                a = ring * stride + step
+                b = a + stride
+                for corners in ((a, b + 1, b), (a, a + 1, b + 1)):
+                    if has_area(corners):
+                        kept.extend(corners)
+
+        volume = 0.0
+        flat = 0
+        edges: dict[frozenset, int] = {}
+        for triangle in range(triangles):
+            corners = indices[triangle * 3:triangle * 3 + 3]
+            a, b, c = [positions[corner] for corner in corners]
+            volume += (
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+            ) / 6.0
+            if not has_area(corners):
+                flat += 1
+            keys = [tuple(round(v, 7) for v in point) for point in (a, b, c)]
+            for first, second in ((0, 1), (1, 2), (2, 0)):
+                edge = frozenset((keys[first], keys[second]))
+                edges[edge] = edges.get(edge, 0) + 1
+        boundary = sum(1 for count in edges.values() if count == 1)
+
+        expected = 2 * segments * rings - 2 * segments
+        check(
+            f"{label}: no zero-area triangles",
+            flat == 0,
+            f"{flat} of {triangles} triangles have no area",
+        )
+        check(
+            f"{label}: {expected} triangles",
+            triangles == expected,
+            f"wrote {triangles}",
+        )
+        check(
+            f"{label}: the budget estimate is the mesh",
+            estimate_triangles({"parts": [part]}) == triangles,
+            f"estimated {estimate_triangles({'parts': [part]})}, wrote {triangles}",
+        )
+        check(
+            f"{label}: every other triangle is unchanged, in order and winding",
+            list(indices) == kept,
+            f"{len(kept) // 3} expected, wrote {triangles}",
+        )
+        check(
+            f"{label}: vertices and normals are laid out as before",
+            len(positions) == len(normals) == (rings + 1) * stride,
+            f"{len(positions)} positions, {len(normals)} normals",
+        )
+        check(
+            f"{label}: closed and facing outward",
+            boundary == 0 and volume > 0.0,
+            f"{boundary} boundary edge(s), signed volume {volume:+.6f}",
+        )
 
 
 def test_geom_open_profile_refused() -> None:
@@ -3414,6 +3518,7 @@ def main() -> int:
     test_geom_chamfer_keeps_solid_closed()
     test_geom_all_primitives_face_outward()
     test_geom_lathe_poles_are_fans()
+    test_geom_sphere_poles_are_fans()
     test_geom_open_profile_refused()
     test_geom_profile_winding_agnostic()
     test_geom_windings_catches_inverted()
