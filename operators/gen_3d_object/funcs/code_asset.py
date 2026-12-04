@@ -824,8 +824,17 @@ def estimate_triangles(spec: dict[str, Any]) -> int:
         elif kind in ("sphere", "torus"):
             total += segments * rings * 2
         elif kind == "lathe":
-            points = len(part.get("profile") or ()) or 2
-            total += max(1, points - 1) * segments * 2
+            # Two triangles per profile segment per step, less one for each
+            # end of the segment that sits on the axis: the writer leaves out
+            # the triangle a collapsed ring would make.
+            profile = part.get("profile") or ()
+            if len(profile) < 2:
+                total += segments * 2
+            else:
+                total += segments * sum(
+                    2 - (float(low[0]) == 0.0) - (float(high[0]) == 0.0)
+                    for low, high in zip(profile, profile[1:])
+                )
         elif kind == "extrude":
             points = len(part.get("profile") or ()) or 4
             total += points * 2 + max(0, points - 2) * 2   # walls + two caps

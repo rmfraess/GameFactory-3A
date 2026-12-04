@@ -712,7 +712,19 @@ def _lathe(profile: Sequence[Sequence[float]], segments: int
             # Nothing caught it, because a viewer that does not cull backfaces
             # shades an inverted solid identically — the defect only appears
             # once it is in an engine, which is the far side of the handoff.
-            indices.extend([a, b + 1, b, a, a + 1, b + 1])
+            #
+            # Where the profile sits on the axis the ring is a single point, so
+            # the triangle that would join two copies of that point has no
+            # area. It is left out, which makes the cap a fan around the pole.
+            # Emitting it changed nothing that could be seen here, but an
+            # engine's mesh build drops it, and the count this writer reports
+            # then disagrees with the count that was imported.
+            low_on_axis = points[index][0] == 0.0
+            high_on_axis = points[index + 1][0] == 0.0
+            if not low_on_axis:
+                indices.extend([a, b + 1, b])
+            if not high_on_axis:
+                indices.extend([a, a + 1, b + 1])
     return positions, normals, indices
 
 

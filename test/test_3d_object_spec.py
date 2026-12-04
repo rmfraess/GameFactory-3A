@@ -1200,9 +1200,9 @@ def test_geom_all_primitives_face_outward() -> None:
                 edge1[2] * edge2[0] - edge1[0] * edge2[2],
                 edge1[0] * edge2[1] - edge1[1] * edge2[0],
             )
-            # Degenerate triangles have no facing to disagree with. They are
-            # unavoidable where a lathe profile touches the axis and a whole
-            # ring collapses to a point.
+            # Degenerate triangles have no facing to disagree with. A sphere
+            # still has them at its poles, where a whole ring collapses to a
+            # point; a lathe no longer does.
             if math.sqrt(sum(v * v for v in cross)) > 1e-12:
                 stored = normals[indices[triangle * 3]]
                 if sum(cross[i] * stored[i] for i in range(3)) < 0.0:
@@ -1238,6 +1238,171 @@ def test_geom_all_primitives_face_outward() -> None:
                 abs(volume - expected_volume) / expected_volume < 0.01,
                 f"got {volume:.6f}, expected {expected_volume:.6f}",
             )
+
+
+def test_geom_lathe_poles_are_fans() -> None:
+    """A lathe profile that touches the axis must not emit zero-area triangles.
+
+    Where a profile point sits at radius 0 the whole ring collapses to one
+    position, so of the two triangles in each quad next to it one has two
+    corners in the same place. The writer used to emit both: a capped profile
+    of six points at 24 segments came out as 240 triangles of which 48 had no
+    area. Nothing here noticed, because a zero-area triangle adds nothing to
+    the volume and its edges still pair up. An engine does notice: Unreal's
+    static mesh build drops them, so the imported triangle count disagrees
+    with the one this pipeline reports, and a structural check that refuses
+    degenerate triangles refuses every capped lathe.
+
+    Checked per profile: no zero-area triangle, the exact triangle count, the
+    estimate the budget gate uses, and that leaving the collapsed triangles
+    out changed nothing else — the remaining triangles are the same ones in
+    the same order and winding, the surface is still closed, and it encloses
+    the same volume.
+    """
+
+    print("\na lathe closes on the axis with a fan, not collapsed triangles")
+    from models.common.glb_writer import build_part
+    from operators.gen_3d_object.funcs.code_asset import estimate_triangles
+
+    segments = 24
+    capped = ((0.0, 0.0), (0.15, 0.0), (0.17, 0.36), (0.155, 0.36),
+              (0.135, 0.03), (0.0, 0.03))
+    # label, profile, expected triangles, closed. Each profile segment costs
+    # two triangles per step, less one for each of its ends on the axis.
+    cases: tuple[tuple[str, tuple[tuple[float, float], ...], int, bool], ...] = (
+        ("capped at both ends", capped, 2 * segments * 5 - 2 * segments, True),
+        ("capped, written top down", tuple(reversed(capped)),
+         2 * segments * 5 - 2 * segments, True),
+        ("pole at one end only", ((0.0, 0.0), (0.5, 0.0), (0.5, 1.0)),
+         2 * segments * 2 - segments, False),
+        ("touching the axis mid-profile",
+         ((0.0, 0.0), (0.5, 0.2), (0.0, 0.5), (0.5, 0.8), (0.0, 1.0)),
+         2 * segments * 4 - 4 * segments, True),
+        ("running along the axis",
+         ((0.0, 0.0), (0.0, 0.2), (0.5, 0.5), (0.0, 1.0)),
+         2 * segments * 3 - 4 * segments, True),
+        ("open tube, no pole", ((0.5, 0.0), (0.4, 0.5), (0.5, 1.0)),
+         2 * segments * 2, False),
+    )
+
+    volumes: dict[str, float] = {}
+    for label, profile, expected_triangles, closed in cases:
+        part = {
+            "id": "lathe", "kind": "lathe", "size": (1.0, 1.0, 1.0),
+            "at": (0.0, 0.0, 0.0), "rotation": (0.0, 0.0, 0.0),
+            "segments": segments, "profile": profile, "material": "default",
+        }
+        positions, normals, indices = build_part(part)
+        triangles = len(indices) // 3
+
+        def has_area(corners: list[int] | tuple[int, ...]) -> bool:
+            a, b, c = [positions[corner] for corner in corners]
+            edge1 = [b[i] - a[i] for i in range(3)]
+            edge2 = [c[i] - b[i] for i in range(3)]
+            cross = (
+                edge1[1] * edge2[2] - edge1[2] * edge2[1],
+                edge1[2] * edge2[0] - edge1[0] * edge2[2],
+                edge1[0] * edge2[1] - edge1[1] * edge2[0],
+            )
+            return math.sqrt(sum(v * v for v in cross)) > 1e-12
+
+        # The full quad strip as the writer has always wound it, with the
+        # triangles that have no area taken out. Comparing against this,
+        # rather than against stored normals, is what pins the winding: a
+        # profile with a sharp rim has smoothed normals that lean against a
+        # few faces by design, and the flat cap at height 0 adds nothing to
+        # the signed volume whichever way it faces.
+        stride = len(profile)
+        kept: list[int] = []
+        for step in range(segments):
+            for index in range(stride - 1):
+                a = step * stride + index
+                b = a + stride
+                for corners in ((a, b + 1, b), (a, a + 1, b + 1)):
+                    if has_area(corners):
+                        kept.extend(corners)
+
+        volume = 0.0
+        flat = 0
+        edges: dict[frozenset, int] = {}
+        for triangle in range(triangles):
+            corners = indices[triangle * 3:triangle * 3 + 3]
+            a, b, c = [positions[corner] for corner in corners]
+            volume += (
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0])
+            ) / 6.0
+            if not has_area(corners):
+                flat += 1
+            keys = [tuple(round(v, 7) for v in point) for point in (a, b, c)]
+            for first, second in ((0, 1), (1, 2), (2, 0)):
+                edge = frozenset((keys[first], keys[second]))
+                edges[edge] = edges.get(edge, 0) + 1
+        boundary = sum(1 for count in edges.values() if count == 1)
+        volumes[label] = volume
+
+        check(
+            f"{label}: no zero-area triangles",
+            flat == 0,
+            f"{flat} of {triangles} triangles have no area",
+        )
+        check(
+            f"{label}: {expected_triangles} triangles",
+            triangles == expected_triangles,
+            f"wrote {triangles}",
+        )
+        check(
+            f"{label}: the budget estimate is the mesh",
+            estimate_triangles({"parts": [part]}) == triangles,
+            f"estimated {estimate_triangles({'parts': [part]})}, wrote {triangles}",
+        )
+        check(
+            f"{label}: every other triangle is unchanged, in order and winding",
+            list(indices) == kept,
+            f"{len(kept) // 3} expected, wrote {triangles}"
+            + ("" if len(kept) != len(indices) else ", same count but different"),
+        )
+        check(
+            f"{label}: vertices and normals are laid out as before",
+            len(positions) == len(normals) == (segments + 1) * stride,
+            f"{len(positions)} positions, {len(normals)} normals",
+        )
+        if closed:
+            check(
+                f"{label}: the surface is closed",
+                boundary == 0,
+                f"{boundary} boundary edge(s)",
+            )
+
+    # The volume of the solid a regular `segments`-gon sweeps, from the
+    # profile alone: each profile segment is a frustum. Exact, so this is
+    # what shows the fan covers the same surface the quads did.
+    swept = sum(
+        (h1 - h0) * (r0 * r0 + r0 * r1 + r1 * r1)
+        for (r0, h0), (r1, h1) in zip(capped, capped[1:])
+    ) * segments * math.sin(2.0 * math.pi / segments) / 6.0
+    check(
+        "capped at both ends: encloses the swept volume",
+        abs(volumes["capped at both ends"] - swept) < 1e-12,
+        f"got {volumes['capped at both ends']:.12f}, expected {swept:.12f}",
+    )
+    check(
+        "a profile written top down encloses the same volume",
+        abs(volumes["capped, written top down"] - swept) < 1e-12,
+        f"got {volumes['capped, written top down']:.12f}, expected {swept:.12f}",
+    )
+
+    # Through the spec, where the gates run: a capped lathe still passes.
+    candidate = spec([{
+        "id": "cup", "kind": "lathe", "size": [1.0, 1.0, 1.0],
+        "profile": [list(point) for point in capped], "segments": segments,
+    }], height_metres=0.36)
+    check(
+        "a capped lathe passes every gate",
+        failed_gates(candidate) == [],
+        f"failed: {failed_gates(candidate)}",
+    )
 
 
 def test_geom_open_profile_refused() -> None:
@@ -3248,6 +3413,7 @@ def main() -> int:
     test_geom_primitives_are_sane()
     test_geom_chamfer_keeps_solid_closed()
     test_geom_all_primitives_face_outward()
+    test_geom_lathe_poles_are_fans()
     test_geom_open_profile_refused()
     test_geom_profile_winding_agnostic()
     test_geom_windings_catches_inverted()
